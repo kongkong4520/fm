@@ -28,7 +28,21 @@ from training.load_and_save import load_model, save_model
 from training.train_loop import train_one_epoch
 
 logger = logging.getLogger(__name__)
+import torch.nn as nn 
 
+# [定义加载 Teacher 的函数]
+def load_teacher_model(device):
+    """
+    加载 DINOv2 作为 Teacher 模型。
+    参考 REPA-E 的配置，这里使用 dinov2_vitb14 (Base)。
+    """
+    logger.info("Loading Teacher Model (DINOv2-ViT-B/14)...")
+    # 使用 torch.hub 加载，确保网络通畅或预先下载
+    teacher = torch.hub.load('facebookresearch/dinov2', 'dinov2_vitb14').to(device)
+    teacher.eval()
+    for p in teacher.parameters():
+        p.requires_grad = False
+    return teacher
 
 def main(args):
     logging.basicConfig(
@@ -97,7 +111,10 @@ def main(args):
     )
 
     model.to(device)
-
+    # 仅在非 eval_only 模式下加载，节省显存
+    teacher_model = None
+    if not args.eval_only:
+        teacher_model = load_teacher_model(device)
     model_without_ddp = model
     logger.info(str(model_without_ddp))
 
@@ -159,6 +176,7 @@ def main(args):
                 epoch=epoch,
                 loss_scaler=loss_scaler,
                 args=args,
+                teacher_model=teacher_model, # === [] 传入 teacher_model ===
             )
             log_stats = {
                 **{f"train_{k}": v for k, v in train_stats.items()},

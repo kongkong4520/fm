@@ -26,6 +26,20 @@ from models.nn import (
     zero_module,
 )
 
+def build_mlp(hidden_size, projector_dim, z_dim):
+    """
+    构建 REPA 投影头: 3层 MLP
+    hidden_size: UNet 中间层通道数
+    projector_dim: 投影中间层维度 (通常 >= hidden_size)
+    z_dim: Teacher (DINOv2) 的特征维度
+    """
+    return nn.Sequential(
+        linear(hidden_size, projector_dim),
+        nn.SiLU(),
+        linear(projector_dim, projector_dim),
+        nn.SiLU(),
+        linear(projector_dim, z_dim),
+    )
 
 class ConstantEmbedding(nn.Module):
     def __init__(self, in_channels, out_channels):
@@ -605,7 +619,19 @@ class UNetModel(nn.Module):
             ),
         )
         self._feature_size += ch
+        # === [REPA 修改 ] 定义 Projector ===
+        # 计算 middle_block 的输出通道数
+        # 通常是 model_channels * channel_mult 的最后一个值
+        mid_channels = int(self.model_channels * self.channel_mult[-1])
+        
+        # DINOv2-ViT-B 的特征维度是 768
+        # 如果你换了 teacher (如 ViT-L), 这里需要改为 1024
+        teacher_dim = 768 
+        projector_dim = mid_channels * 4 # 设定一个较大的中间维度，参考 REPA-E 或自定
 
+        # 注意：需要将 Projector 注册为模块，以便被优化器更新
+        self.repa_projector = build_mlp(mid_channels, projector_dim, teacher_dim)
+        # === [REPA 修改 ] ===
         self.output_blocks = nn.ModuleList([])
         for level, mult in list(enumerate(self.channel_mult))[::-1]:
             for i in range(self.num_res_blocks + 1):
@@ -662,7 +688,9 @@ class UNetModel(nn.Module):
             zero_module(conv_nd(self.dims, input_ch, self.out_channels, 3, padding=1)),
         )
 
-    def forward(self, x, timesteps, extra):
+        
+    def forward(self, x, timesteps, extra, return_repa_feat=False): # 新增 return_repa_feat 参数
+    # def forward(self, x, timesteps, extra):
         """
         Apply the model to an input batch.
         :param x: an [N x C x ...] Tensor of inputs.
@@ -702,11 +730,25 @@ class UNetModel(nn.Module):
             h = module(h, emb)
             hs.append(h)
         h = self.middle_block(h, emb)
+        # === [REPA 修改 ] 提取特征并投影 ===
+        repa_feat = None
+        if return_repa_feat:
+            # h 的形状是 [N, C, H, W]
+            # REPA-E 中 Transformer 是对齐 token，这里我们对 UNet 特征做全局平均池化 (GAP)
+            # 以对齐 DINOv2 的 CLS token 或全局特征
+            h_pooled = h.mean(dim=[2, 3]) # [N, C]
+            repa_feat = self.repa_projector(h_pooled) # [N, teacher_dim]
+        # === [REPA 修改 ] ===
+
         for module in self.output_blocks:
             h = torch.cat([h, hs.pop()], dim=1)
             h = module(h, emb)
         h = h.type(x.dtype)
         result = self.out(h)
+        # === [REPA 修改 ] 返回特征 ===
+        if return_repa_feat:
+            return result, repa_feat
+        # === [REPA 修改 ] ===
         return result
 
 
