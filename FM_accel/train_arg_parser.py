@@ -7,9 +7,9 @@ import argparse
 import json
 import logging
 
-from torchdiffeq._impl.odeint import SOLVERS
-
 from models.model_configs import MODEL_CONFIGS
+
+from torchdiffeq._impl.odeint import SOLVERS
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +207,13 @@ def get_args_parser():
         "--accel_mode",
         default=0,
         type=int,
-        help="Acceleration mode: 0 = baseline FM, 1 = REAP, 2 = other methods"
+        help="Acceleration mode: 0 = baseline FM, 1 = REAP, 2 = other methods",
+    )
+    parser.add_argument(
+        "--proj_coeff",
+        default=0.5,
+        type=float,
+        help="Coefficient for REPA projection loss.",
     )
 
     return parser

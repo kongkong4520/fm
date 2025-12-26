@@ -8,7 +8,7 @@ import gc
 import logging
 import math
 from typing import Iterable
-import torchvision.transforms as T # 需要导入 transforms 用于处理 teacher 输入
+
 import torch
 from flow_matching.path import CondOTProbPath, MixtureDiscreteProbPath
 from flow_matching.path.scheduler import PolynomialConvexScheduler
@@ -42,8 +42,8 @@ def compute_fm_loss(
     conditioning,
     device,
     args,
-    teacher_model=None, # 新增
-    raw_samples=None    # 新增：原始未加噪/未缩放的图片
+    teacher_model=None,  # 新增
+    raw_samples=None,  # 新增：原始未加噪/未缩放的图片
 ):
     """
     Unified FM loss interface.
@@ -70,46 +70,8 @@ def compute_fm_loss(
         u_t = path_sample.dx_t
 
         with torch.cuda.amp.autocast():
-            # === [REPA 修改 ] 获取 REPA 特征 ===
-            # 如果提供了 teacher_model，则开启特征返回
-            do_repa = (teacher_model is not None)
-            
-            if do_repa:
-                model_output, z_student = model(x_t, t, extra=conditioning, return_repa_feat=True)
-            else:
-                model_output = model(x_t, t, extra=conditioning, return_repa_feat=False)
-            
-            # 1. 原始 Flow Matching Loss
-            loss_fm = torch.pow(model_output - u_t, 2).mean()
-            
-            # 2. REPA Alignment Loss
-            loss_repa = 0.0
-            if do_repa and raw_samples is not None:
-                with torch.no_grad():
-                    # 预处理 Teacher 输入: DINOv2 需要 ImageNet Normalize
-                    # 假设 raw_samples 是 [0, 1] 的 RGB
-                    # 定义 ImageNet 标准化
-                    normalize = T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-                    teacher_input = normalize(raw_samples)
-                    
-                    # 提取 Teacher 特征 (DINOv2)
-                    # 也可以直接用 teacher_model(teacher_input) 如果它是 DINOv2
-                    teacher_output = teacher_model.forward_features(teacher_input)
-                    z_teacher = teacher_output['x_norm_clstoken'] # [N, 768]
-
-                # 计算负余弦相似度 (Negative Cosine Similarity)
-                # 先做 L2 归一化
-                z_student_norm = torch.nn.functional.normalize(z_student, dim=-1)
-                z_teacher_norm = torch.nn.functional.normalize(z_teacher, dim=-1)
-                
-                # Loss = - sum(student * teacher)
-                loss_repa = -(z_student_norm * z_teacher_norm).sum(dim=-1).mean()
-
-            # 3. 总 Loss
-            # args.proj_coeff 是超参数，你可以添加到 args parser 中，或者在这里硬编码 (如 0.5)
-            proj_coeff = getattr(args, 'proj_coeff', 0.5) 
-            loss = loss_fm + proj_coeff * loss_repa
-            # === [REPA 修改 ] ===
+            model_output = model(x_t, t, extra=conditioning)
+            loss = torch.pow(model_output - u_t, 2).mean()
         return loss
 
     # -------- accelerated methods --------
@@ -121,6 +83,8 @@ def compute_fm_loss(
             conditioning=conditioning,
             device=device,
             args=args,
+            teacher_model=teacher_model,
+            raw_samples=raw_samples,
         )
 
     elif args.accel_mode == 2:
@@ -192,8 +156,7 @@ def train_one_epoch(
 
             # sample probability path
             x_0 = (
-                torch.zeros(samples.shape, dtype=torch.long,
-                            device=device) + MASK_TOKEN
+                torch.zeros(samples.shape, dtype=torch.long, device=device) + MASK_TOKEN
             )
             path_sample = path.sample(t=t, x_0=x_0, x_1=samples)
 
@@ -210,8 +173,8 @@ def train_one_epoch(
                 conditioning=conditioning,
                 device=device,
                 args=args,
-                teacher_model=teacher_model, #
-                raw_samples=raw_samples      #
+                teacher_model=teacher_model,  #
+                raw_samples=raw_samples,  #
             )
 
         loss_value = loss.item()
